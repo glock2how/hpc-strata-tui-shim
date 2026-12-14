@@ -1,0 +1,42 @@
+# hpc-strata-tui-shim — strata TUI ↔ ruby g9-server (HPC)
+
+Связка, позволяющая strata TUI показывать прод HPC (ruby g9-server v2.1.1, Swift Qwen4-35B-A3B).
+
+## Как всё связано
+
+```
+PC:  ~/.local/bin/strata-hpc            # ssh -t hpc, запуск ~/strata/tui.sh
+HPC: ~/strata/tui.sh                    # интерактивный monitor / status / monitor --once
+     └─ strata CLI → http://127.0.0.1:9932/v1/{status,telemetry}   (schema v1)
+        └─ telemetry-adapter.py         # systemd ruby-telemetry-adapter.service, порт 9932
+           └─ ruby /metrics + /v1/models (порт 9931, Bearer ключ ~/strata/apikey-q4.txt)
+GNOME-панель: voxtype-indicator@local   # опрашивает демон :9935 (hpc-metrics.py, /opt/hpc-metrics)
+```
+
+- **ruby отдаёт только** Prometheus `/metrics` + `/v1/models` — strata-контракт не поддерживает;
+  поэтому нужен адаптер, переводящий метрики в schema v1 (`/v1/status`, `/v1/telemetry`, `/health`).
+- **Патч g9-server** (ветка `patch/prefill-progress` в форке `glock2how/ruby-gfx906`):
+  гауги `ruby_prefill_progress/tokens_done/tokens_total/tok_s/slot` в `/metrics`;
+  additionally per-slot labeled gauges `ruby_prefill_*{slot="N"}` и хуки `pf_begin/pf_end`
+  в reader-пути (G9_OVERLAP), чтобы индикация работала при SLOTS>1.
+  Образ: `ruby-prefill:local` = официальный `ghcr.io/g0ldd1/ruby-gfx906:2.1.1` + патч-бинарник
+  (сборка: cmake `-DGGML_HIP=ON` в контейнере `ruby-dev`, `build2/bin/g9-server`, НЕ scripts/build.sh).
+- **Демон :9935** (`/opt/hpc-metrics/hpc-metrics.py`, systemd `hpc-metrics.service`): кеш + фоновое
+  обновление каждые 2 с (GET отвечает <1 мс); VRAM через sysfs (`mem_info_vram_total/used`);
+  per-slot строки `slots[]` из labeled-гаугей (`state: reading/generating/idle`).
+- **voxtype-indicator** (`~/git/gnome-ext/voxtype-indicator`, приватный репо `glock2how/gnome-ext`):
+  секция HPC справа от часов; бары слотов — символьные (`█`/`░`), цвет через отдельный Label на слот:
+  чтение — белый fill по прогрессу + тусклый `░`-хвост; генерация — голубой `#6ea8fe` на всю ширину;
+  idle — тусклые `░`. Унифицировано с PC-секцией (тот же рендер).
+
+## Прод-конфиг HPC (финал 2026-12-14)
+
+-ruby v2.1.1 + патч-образ, **SLOTS=4**, KV q8_0 в host RAM (`G9_KV_HOST=1`), 370K контекст.
+- Бэкапы: `~/strata/ruby-q4-service.sh.bak-pre-{kvhost,slots4}`, образы `ruby-prefill:bak-pre-{readerpf,perslot}`.
+- Замеры (standard suite): decode ~172 tok/s, prefill 16K ~1190; TTFT reused 614→~50 мс (KV-host);
+  агентный тест `bench/agent_slots.py` (3 субагента): main ~72 tok/s, AGENT PASS.
+  4-parallel префилл-стрим: ~600 tok/s суммарно (чтения сериализуются) — не сценарий прода.
+
+## Ключи
+
+Bearer = ключ ruby из `~/strata/apikey-q4.txt` (на HPC; не печатать/не копировать).
