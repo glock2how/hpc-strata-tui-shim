@@ -19,6 +19,8 @@ GNOME-панель: voxtype-indicator@local   # опрашивает демон 
   гауги `ruby_prefill_progress/tokens_done/tokens_total/tok_s/slot` в `/metrics`;
   плюс per-slot labeled-гауги `ruby_prefill_*{slot="N"}` и хуки `pf_begin/pf_end`
   в reader-пути (G9_OVERLAP), чтобы индикация работала при SLOTS>1.
+  `tok_s` — окно чанка (windowed rate), не кумулятивное среднее от начала префилла
+  (фикс 2026-12-14: раньше gauge занижал до 600–800 tok/s; теперь ~1200, паритет со сквозным замером).
   Также в образе: cancel-фикс «клиент отключился» (ветка `patch/cancel-read`, PR #31
   https://github.com/G0ldd1/ruby-gfx906/pull/31) — чтение прерывается по `yield_want`-проверке.
   Образ: `ruby-prefill:local` = официальный `ghcr.io/g0ldd1/ruby-gfx906:2.1.1` + патч-бинарник
