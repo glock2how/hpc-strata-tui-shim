@@ -17,8 +17,10 @@ GNOME-панель: voxtype-indicator@local   # опрашивает демон 
   поэтому нужен адаптер, переводящий метрики в schema v1 (`/v1/status`, `/v1/telemetry`, `/health`).
 - **Патч g9-server** (ветка `patch/prefill-progress` в форке `glock2how/ruby-gfx906`):
   гауги `ruby_prefill_progress/tokens_done/tokens_total/tok_s/slot` в `/metrics`;
-  additionally per-slot labeled gauges `ruby_prefill_*{slot="N"}` и хуки `pf_begin/pf_end`
+  плюс per-slot labeled-гауги `ruby_prefill_*{slot="N"}` и хуки `pf_begin/pf_end`
   в reader-пути (G9_OVERLAP), чтобы индикация работала при SLOTS>1.
+  Также в образе: cancel-фикс «клиент отключился» (ветка `patch/cancel-read`, PR #31
+  https://github.com/G0ldd1/ruby-gfx906/pull/31) — чтение прерывается по `yield_want`-проверке.
   Образ: `ruby-prefill:local` = официальный `ghcr.io/g0ldd1/ruby-gfx906:2.1.1` + патч-бинарник
   (сборка: cmake `-DGGML_HIP=ON` в контейнере `ruby-dev`, `build2/bin/g9-server`, НЕ scripts/build.sh).
 - **Демон :9935** (`/opt/hpc-metrics/hpc-metrics.py`, systemd `hpc-metrics.service`): кеш + фоновое
