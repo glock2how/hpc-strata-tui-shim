@@ -208,6 +208,27 @@ def disk():
     return {"read_mb_s": dr / dt / 1e6 if dt > 0 else None, "write_mb_s": dw / dt / 1e6 if dt > 0 else None}
 
 _prev = {"t": 0.0, "gen": 0.0, "prompt": 0.0, "ptime": 0.0}
+# live decode tracking: /slots n_decoded moves during decode, but tokens_predicted_total is frozen
+# until a request finishes, so the live decode rate must come from /slots (see rates()).
+_dec_prev = {}      # slot -> (n_decoded, t) for the windowed rate
+_dec_total = 0.0    # monotonic cumulative decoded tokens (feeds the TUI aggregate_output_tok_s)
+_slot_rates = {}    # slot -> current windowed decode rate (tok/s)
+
+
+def slots_live():
+    """Per-slot live decoded-token counts from ruby /slots (n_decoded moves during decode)."""
+    req = urllib.request.Request(RUBY + "/slots", headers={"Authorization": "Bearer " + KEY})
+    with urllib.request.urlopen(req, timeout=5) as r:
+        arr = json.load(r)
+    out = {}
+    for s in arr:
+        sid = s.get("id")
+        nt = s.get("next_token") or []
+        nt = nt[0] if nt else {}
+        out[sid] = {"nd": nt.get("n_decoded"), "proc": bool(s.get("is_processing"))}
+    return out
+
+
 _experts = None   # (count, bytes) из g9-info --tensors: все expert-тензоры модели резидентны в VRAM
 
 def experts_info():
@@ -251,7 +272,11 @@ def sampled():
     """rates/cpu/disk с кэшем 1 с: два эндпоинта не «съедают» дельты друг у друга; pcie — из фонового потока."""
     now = time.time()
     if _cache["rates"] is None or now - _cache["t"] >= 1.0:
-        _cache["rates"] = rates(metrics())
+        try:
+            sl = slots_live()
+        except Exception:
+            sl = None
+        _cache["rates"] = rates(metrics(), sl)
         _cache["cpu"] = cpu()
         _cache["disk"] = disk()
         _cache["t"] = now
@@ -265,23 +290,43 @@ def _hist_push(vals):
         if len(h) > 60:
             del h[:-60]
 
-def rates(m):
+def rates(m, sl=None):
+    global _dec_total
     now = time.time()
     gen = m.get("llamacpp:tokens_predicted_total", 0.0)
     prompt = m.get("llamacpp:prompt_tokens_total", 0.0)
     ptime = m.get("llamacpp:prompt_seconds_total", 0.0)
     dt = now - _prev["t"] if _prev["t"] else 0.0
     answer = prefill = None
+    # decode rate = windowed delta of per-slot n_decoded (/slots). tokens_predicted_total is frozen
+    # during decode (it only moves when a request finishes), so it cannot give a live rate.
+    _slot_rates.clear()
+    if sl:
+        rate_sum = 0.0
+        for sid, info in sl.items():
+            nd, proc = info.get("nd"), info.get("proc")
+            if not proc or nd is None:
+                _dec_prev.pop(sid, None)
+                continue
+            prev = _dec_prev.get(sid)
+            _dec_prev[sid] = (nd, now)
+            if prev is not None and nd > prev[0] and now > prev[1]:
+                r = (nd - prev[0]) / (now - prev[1])
+                _slot_rates[sid] = r
+                rate_sum += r
+                _dec_total += nd - prev[0]
+        if rate_sum > 0:
+            answer = rate_sum
     if dt > 0:
-        dg = gen - _prev["gen"]
-        if dg > 0:
-            answer = dg / dt
+        # no counter-delta fallback for answer: tokens_predicted_total is frozen during decode and
+        # only jumps at completion, which would flash a bogus spike; the live rate comes from /slots.
         dp = prompt - _prev["prompt"]
         dpt = ptime - _prev["ptime"]
         if dp > 0 and dpt > 0:
             prefill = dp / dpt
     _prev.update(t=now, gen=gen, prompt=prompt, ptime=ptime)
-    return {"answer_tok_s": answer, "answer_window_s": dt or None, "prefill_tok_s": prefill}
+    return {"answer_tok_s": answer, "answer_window_s": dt or None, "prefill_tok_s": prefill,
+            "output_tokens_server_counter": _dec_total}
 
 def live_rows(m):
     """One row for the in-flight request (prefill progress / generating), from ruby gauges."""
